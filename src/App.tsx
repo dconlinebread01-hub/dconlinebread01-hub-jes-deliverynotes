@@ -326,7 +326,7 @@ export default function App() {
       const mimeType = selectedFile.type || (selectedFile.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
 
       const response: GenerateContentResponse = await ai.models.generateContent({
-        model: "gemini-3.1-pro-preview", // Using Pro for better document understanding
+        model: "gemini-3-flash-preview", // Switching back to Flash to avoid Pro quota limits
         contents: { 
           parts: [
             {
