@@ -102,22 +102,22 @@ const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || "" });
 const PO_EXTRACTION_SCHEMA = {
   type: Type.OBJECT,
   properties: {
-    purchaseOrderNumber: { type: Type.STRING, description: "The purchase order number, usually starts with 'P'." },
+    purchaseOrderNumber: { type: Type.STRING, description: "The purchase order number." },
     shipTo: { type: Type.STRING, description: "The Ship To detail/address." },
-    poDate: { type: Type.STRING, description: "The P.O. Date." },
-    totalAmount: { type: Type.NUMBER, description: "The total amount of the purchase order if listed." },
+    poDate: { type: Type.STRING, description: "The P.O. Date (e.g., DD/MM/YYYY)." },
+    totalAmount: { type: Type.NUMBER, description: "The total amount of the purchase order." },
     items: {
       type: Type.ARRAY,
       items: {
         type: Type.OBJECT,
         properties: {
-          qty: { type: Type.NUMBER, description: "Quantity of the item." },
-          itemCode: { type: Type.STRING, description: "The item code." },
-          itemDescription: { type: Type.STRING, description: "The description of the item." },
-          unitPrice: { type: Type.NUMBER, description: "The unit price of the item if listed." },
-          totalPrice: { type: Type.NUMBER, description: "The total price for this item line if listed." }
+          qty: { type: Type.NUMBER, description: "Quantity." },
+          itemCode: { type: Type.STRING, description: "Item code or SKU." },
+          itemDescription: { type: Type.STRING, description: "Description of the item." },
+          unitPrice: { type: Type.NUMBER, description: "Unit price." },
+          totalPrice: { type: Type.NUMBER, description: "Total price for this line." }
         },
-        required: ["qty", "itemCode", "itemDescription"]
+        required: ["qty", "itemDescription"]
       }
     }
   },
@@ -316,27 +316,51 @@ export default function App() {
     setExtracting(true);
     setError(null);
     try {
-      let parts: any[] = [];
-      
+      if (!process.env.GEMINI_API_KEY) {
+        throw new Error("Gemini API key is not configured. Please check your settings.");
+      }
+
+      console.log(`[Extraction] Starting extraction for file: ${selectedFile.name} (${selectedFile.type})`);
       const base64 = await fileToBase64(selectedFile);
-      parts.push({
-        inlineData: {
-          data: base64,
-          mimeType: selectedFile.type
-        }
-      });
-      parts.push({ text: "Extract the following data from this Purchase Order document: PO Number (starts with P), Ship To, PO Date, and a list of items (qty, code, description)." });
+      
+      const mimeType = selectedFile.type || (selectedFile.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
 
       const response: GenerateContentResponse = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: { parts },
+        model: "gemini-3.1-pro-preview", // Using Pro for better document understanding
+        contents: { 
+          parts: [
+            {
+              inlineData: {
+                data: base64,
+                mimeType: mimeType
+              }
+            },
+            { text: "Extract the following data from this Purchase Order document: PO Number (starts with P), Ship To, PO Date, and a list of items (qty, code, description). Return the data in strict JSON format according to the provided schema." }
+          ] 
+        },
         config: {
           responseMimeType: "application/json",
           responseSchema: PO_EXTRACTION_SCHEMA,
         },
       });
 
-      const data = JSON.parse(response.text || "{}");
+      const text = response.text;
+      if (!text) {
+        throw new Error("AI returned an empty response. The document might be unreadable or too complex.");
+      }
+
+      console.log("[Extraction] AI Response received");
+      
+      // Clean JSON in case the model wraps it in markdown backticks despite the config
+      const cleanedJson = text.replace(/```json\n?|```/g, "").trim();
+      let data;
+      try {
+        data = JSON.parse(cleanedJson);
+      } catch (parseErr) {
+        console.error("[Extraction] JSON Parse Error:", parseErr, "Raw text:", text);
+        throw new Error("Failed to parse the AI response. Please try again.");
+      }
+
       const deliveryNumber = await getNextDeliveryNumber();
 
       // Ensure totals are calculated if Gemini missed them
@@ -359,9 +383,12 @@ export default function App() {
         createdAt: Timestamp.now(),
         createdBy: user?.uid || "anonymous"
       });
-    } catch (err) {
-      console.error("Extraction Error:", err);
-      setError("Failed to extract data. Please check the PO and try again.");
+      console.log("[Extraction] Extraction successful");
+    } catch (err: any) {
+      console.error("[Extraction] Error:", err);
+      // Provide a more descriptive error message if possible
+      const errorMessage = err.message || "Failed to extract data. Please check the PO and try again.";
+      setError(errorMessage);
     } finally {
       setExtracting(false);
     }
